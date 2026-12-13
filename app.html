@@ -72,17 +72,55 @@
 <script>
 const EMOJIS=['🌅','📚','💧','🏃','🧘','✍️','🎵','🌱','💪','🥗','😴','🧹','📝','🎨','🌙','☕','🚶','🍎','💊','🧴','🌸','🔥','⭐','🎯','🦷','🧠','🏊','🎸'];
 const COLORS=['#6bab7a','#a8c97f','#4ecda4','#88c9a1','#b5d99c','#f9c6c9','#f4a7b9','#c9b8e8','#a8c8e8','#b8d4f0','#ffd6a5','#ffc8a2','#c9942a','#5b7fa6','#4a7c59','#2c8c7c'];
-let habits=[];try{habits=JSON.parse(localStorage.getItem('habits')||'[]');if(!Array.isArray(habits))habits=[]}catch{habits=[]}
+let habits=[];try{habits=readHabits()}catch{}
 let currentHabitId=null,selectedEmoji=EMOJIS[0],selectedColor=COLORS[0],selectedMode='single',selectedDate=todayStr(),calendarMonth=monthStartStr(todayStr());
-habits=habits.map(normalizeHabit);save();
-function normalizeHabit(h){if(!h||typeof h!=='object')h={};if(!h.id)h.id=Date.now().toString()+Math.random().toString(16).slice(2);if(!h.name)h.name='未命名项目';if(!h.mode)h.mode='single';if(!h.records)h.records=[];if(!h.countRecords)h.countRecords={};h.records.forEach(day=>{if(!h.countRecords[day])h.countRecords[day]=1});return h}
+function normalizeHabit(h,index){if(!h||typeof h!=='object')h={};if(!h.id)h.id='legacy-'+index;else h.id=String(h.id);if(!h.name)h.name='未命名项目';if(!h.mode)h.mode='single';if(!Array.isArray(h.records))h.records=[];if(!h.countRecords||typeof h.countRecords!=='object'||Array.isArray(h.countRecords))h.countRecords={};h.records.forEach(day=>{if(!h.countRecords[day])h.countRecords[day]=1});return h}
 function dateToStr(d){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
 function parseDate(s){const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)}
 function todayStr(){return dateToStr(new Date())}
 function monthStartStr(s){return s.slice(0,7)+'-01'}
 function isFutureDate(s){return parseDate(s)>parseDate(todayStr())}
 function dateLabel(s){if(s===todayStr())return'今天';const d=parseDate(s);return`${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`}
-function save(){localStorage.setItem('habits',JSON.stringify(habits))}
+function readHabits(){
+  const raw=JSON.parse(localStorage.getItem('habits')||'[]');
+  if(!Array.isArray(raw))throw Error('Invalid habits data');
+  return raw.map(normalizeHabit);
+}
+async function writeHabits(change){
+  function run(){
+    const latest=readHabits(),result=change(latest);
+    if(result.changed)localStorage.setItem('habits',JSON.stringify(latest));
+    habits=latest;
+    return result;
+  }
+  // Both normal check-ins and backfill serialize the complete read/modify/write.
+  return navigator.locks?.request?navigator.locks.request('dailytracker:habits',run):run();
+}
+function refreshHabitViews(){
+  renderHome();
+  if(document.getElementById('view-detail').classList.contains('active')){
+    if(habits.some(h=>h.id===currentHabitId))renderDetail();else showHome();
+  }
+}
+function refreshFromOtherView(){
+  if(document.getElementById('view-backfill').classList.contains('active')&&(backfillDraft.size||backfillSaving))return;
+  try{habits=readHabits()}catch{return}
+  refreshHabitViews();
+  if(document.getElementById('view-backfill').classList.contains('active'))renderBackfillFields();
+}
+window.addEventListener('storage',event=>{
+  if(event.key===null||event.key==='habits')refreshFromOtherView();
+});
+window.addEventListener('pageshow',refreshFromOtherView);
+async function writeCount(id,day,change,mode){
+  return writeHabits(list=>{
+    const h=list.find(x=>x.id===id);
+    if(!h||(mode&&h.mode!==mode))return {missing:true};
+    const before=getDayCount(h,day),next=change(before);
+    if(next!==before)setDayCount(h,day,next);
+    return {changed:next!==before,h,next};
+  });
+}
 function getDayCount(h,day){const c=(h.countRecords||{})[day]||0;if(c>0)return c;return(h.records||[]).includes(day)?1:0}
 function setDayCount(h,day,count){if(!h.countRecords)h.countRecords={};if(!h.records)h.records=[];if(count<=0){delete h.countRecords[day];h.records=h.records.filter(d=>d!==day)}else{h.countRecords[day]=count;if(!h.records.includes(day))h.records.push(day);h.records.sort()}}
 function addDayCount(h,day,delta){const next=Math.max(0,getDayCount(h,day)+delta);setDayCount(h,day,next);return next}
@@ -93,22 +131,19 @@ function showDetail(id){currentHabitId=id;selectedDate=todayStr();calendarMonth=
 function openHomeHabit(card){
   showDetail(card.dataset.habitId);
 }
-function quickCheckin(event,button){
+async function quickCheckin(event,button){
   event.stopPropagation();
-  const h=habits.find(x=>String(x.id)===button.dataset.habitId);
-  if(!h)return;
-  const day=todayStr();
-  const before=getDayCount(h,day);
-  const next=h.mode==='count'?before+1:(before>0?0:1);
-  setDayCount(h,day,next);
-  save();
-  renderHome();
-  if(h.mode==='count'){
-    if(h.goal&&next===h.goal)showToast((h.emoji||'✓')+' 达成当天目标！');
-    else showToast(h.name+'：今天已记录 '+next+' 次');
-  }else{
-    showToast(h.name+(next?'：今日已打卡 ✓':'：已取消今日打卡'));
-  }
+  const id=button.dataset.habitId,day=todayStr();
+  const counted=button.classList.contains('card-count'),cancel=button.classList.contains('done');
+  try{
+    const {h,next,missing}=await writeCount(id,day,before=>counted?before+1:cancel?0:Math.max(1,before),counted?'count':'single');
+    refreshHabitViews();
+    if(missing){showToast('这个打卡项目已变动');return}
+    if(counted){
+      if(h.goal&&next===h.goal)showToast((h.emoji||'✓')+' 达成当天目标！');
+      else showToast(h.name+'：今天已记录 '+next+' 次');
+    }else showToast(h.name+(next?'：今日已打卡 ✓':'：已取消今日打卡'));
+  }catch{showToast('暂时无法保存，请稍后再试')}
 }
 function renderHome(){
   const list=document.getElementById('habit-list');
@@ -135,20 +170,44 @@ function renderHome(){
 
 function renderDetail(){const h=habits.find(x=>x.id===currentHabitId);if(!h)return;const day=selectedDate||todayStr();document.getElementById('d-emoji').textContent=h.emoji||'✓';document.getElementById('d-name').textContent=h.name;document.getElementById('d-desc').textContent=h.desc||'每天坚持，成就更好的自己';document.getElementById('selected-date-line').textContent=`当前编辑：${dateLabel(day)}`;const sa=document.getElementById('single-area'),ca=document.getElementById('count-area');if(h.mode==='count'){sa.classList.add('hidden');ca.classList.remove('hidden');renderCountArea(h)}else{ca.classList.add('hidden');sa.classList.remove('hidden');const cnt=getDayCount(h,day),done=cnt>0,btn=document.getElementById('checkin-btn');document.getElementById('checkin-icon').textContent=done?cnt:(h.emoji||'✓');document.getElementById('checkin-text').textContent=done?'再记一次':'打 卡';btn.className='checkin-btn '+(done?'done':'undone');btn.style.borderColor=done?'#4a7c59':h.color;btn.style.color=done?'#4a7c59':h.color;document.getElementById('checkin-status').textContent=done?`${dateLabel(day)}已记录 ${cnt} 次`:`点击记录${dateLabel(day)}`}document.getElementById('stat-total-label').textContent='累计次数';document.getElementById('stat-total').textContent=calcTotalCount(h);document.getElementById('stat-streak').textContent=calcStreak(h,day);document.getElementById('stat-rate').textContent=calcMonthRate(h)+'%';renderCalendar(h)}
 function renderCountArea(h){const day=selectedDate||todayStr(),cnt=getDayCount(h,day),goal=h.goal||0,num=document.getElementById('count-num');num.textContent=cnt;num.style.color=cnt>0?h.color:'var(--ink-faint)';document.getElementById('count-goal-label').textContent=goal?`目标 ${goal} 次`:'次';const wrap=document.getElementById('goal-bar-wrap');if(goal){wrap.classList.remove('hidden');const pct=Math.min(cnt/goal*100,100),fill=document.getElementById('goal-bar-fill');fill.style.width=pct+'%';fill.style.background=pct>=100?'#4a7c59':h.color;document.getElementById('goal-bar-text').textContent=pct>=100?'🎉 已达成当天目标！':`还差 ${goal-cnt} 次`}else wrap.classList.add('hidden')}
-function adjustCount(delta){const h=habits.find(x=>x.id===currentHabitId);if(!h||h.mode!=='count')return;const day=selectedDate||todayStr();if(isFutureDate(day)){showToast('不能记录未来日期');return}const next=addDayCount(h,day,delta);save();if(delta>0){const goal=h.goal||0;if(goal&&next===goal)showToast((h.emoji||'✓')+' 达成当天目标！🎉');else showToast(`+1  ${dateLabel(day)}已记录 ${next} 次`);bumpCountNumber()}else showToast(`${dateLabel(day)}已调整为 ${next} 次`);renderDetail();renderHome()}
+function adjustCount(delta){return changeDetailCount(delta,'count')}
 function bumpCountNumber(){const num=document.getElementById('count-num');if(!num)return;num.classList.remove('bump');void num.offsetWidth;num.classList.add('bump');setTimeout(()=>num.classList.remove('bump'),200)}
 function renderCalendar(h){const grid=document.getElementById('calendar-grid'),base=parseDate(calendarMonth||monthStartStr(todayStr())),year=base.getFullYear(),month=base.getMonth(),today=todayStr(),days=new Date(year,month+1,0).getDate(),firstDay=new Date(year,month,1).getDay(),goal=h.goal||0;document.getElementById('calendar-title-text').textContent=`${year}年${month+1}月记录`;const currentMonth=today.slice(0,7),viewingMonth=`${year}-${String(month+1).padStart(2,'0')}`;document.getElementById('next-month-btn').disabled=viewingMonth>=currentMonth;let html='';['日','一','二','三','四','五','六'].forEach(d=>html+=`<div class="cal-day" style="font-size:9px;color:var(--ink-faint)">${d}</div>`);for(let i=0;i<firstDay;i++)html+='<div></div>';for(let d=1;d<=days;d++){const ds=`${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`,cnt=getDayCount(h,ds),future=isFutureDate(ds);let cls='cal-day',badge='';if(!future)cls+=' clickable';if(future)cls+=' future';if(ds===selectedDate)cls+=' selected';if(cnt>0){if(h.mode==='count'&&goal)cls+=cnt>=goal?' checked':' partial';else cls+=' checked';if(cnt>1)badge=`<span class="cal-cnt">${cnt}</span>`}if(ds===today)cls+=' today-dot';const click=future?'':`onclick="selectCalendarDate('${ds}')"`;html+=`<div class="${cls}" ${click}>${d}${badge}</div>`}grid.innerHTML=html}
 function selectCalendarDate(ds){if(isFutureDate(ds)){showToast('不能选择未来日期');return}selectedDate=ds;calendarMonth=monthStartStr(ds);renderDetail()}
 function changeCalendarMonth(delta){const base=parseDate(calendarMonth||monthStartStr(todayStr()));base.setMonth(base.getMonth()+delta);const target=dateToStr(base),targetMonth=target.slice(0,7),currentMonth=todayStr().slice(0,7);calendarMonth=targetMonth>currentMonth?monthStartStr(todayStr()):monthStartStr(target);renderDetail()}
-function toggleCheckin(){const h=habits.find(x=>x.id===currentHabitId);if(!h)return;const day=selectedDate||todayStr();if(isFutureDate(day)){showToast('不能记录未来日期');return}const next=addDayCount(h,day,1);save();showToast(`${h.emoji||'✓'} ${dateLabel(day)}已记录 ${next} 次`);renderDetail();renderHome()}
-function adjustSingleCount(delta){const h=habits.find(x=>x.id===currentHabitId);if(!h||h.mode==='count')return;const day=selectedDate||todayStr();if(isFutureDate(day)){showToast('不能记录未来日期');return}const next=addDayCount(h,day,delta);save();showToast(`${dateLabel(day)}已调整为 ${next} 次`);renderDetail();renderHome()}
-function saveHabit(){const name=document.getElementById('input-name').value.trim();if(!name){showToast('请输入名称 ✏️');return}const goal=parseInt(document.getElementById('input-goal').value)||0;habits.push({id:Date.now().toString(),name,desc:document.getElementById('input-desc').value.trim(),emoji:selectedEmoji,color:selectedColor,mode:selectedMode,goal:selectedMode==='count'?goal:0,records:[],countRecords:{},createdAt:todayStr()});save();showToast('已添加：'+name+' 🎉');showHome()}
-function deleteHabit(){const h=habits.find(x=>x.id===currentHabitId);if(!h)return;if(!confirm(`确定要删除「${h.name}」吗？所有记录将清空。`))return;habits=habits.filter(x=>x.id!==currentHabitId);save();showToast('已删除');showHome()}
+function toggleCheckin(){return changeDetailCount(1,'single')}
+function adjustSingleCount(delta){return changeDetailCount(delta,'single')}
+async function changeDetailCount(delta,mode){
+  const id=currentHabitId,day=selectedDate||todayStr();
+  if(isFutureDate(day)){showToast('不能记录未来日期');return}
+  try{
+    const {h,next,missing}=await writeCount(id,day,before=>Math.max(0,before+delta),mode);
+    refreshHabitViews();
+    if(missing){showToast('这个打卡项目已变动');return}
+    if(mode==='count'&&delta>0&&h.goal&&next===h.goal)showToast((h.emoji||'✓')+' 达成当天目标！🎉');
+    else showToast(dateLabel(day)+(delta>0?'已记录 ':'已调整为 ')+next+' 次');
+    if(mode==='count'&&delta>0&&currentHabitId===id&&selectedDate===day)bumpCountNumber();
+  }catch{showToast('暂时无法保存，请稍后再试')}
+}
+async function saveHabit(){
+  const name=document.getElementById('input-name').value.trim();if(!name){showToast('请输入名称 ✏️');return}
+  const goal=parseInt(document.getElementById('input-goal').value)||0;
+  const h={id:Date.now().toString()+'-'+Math.random().toString(16).slice(2),name,desc:document.getElementById('input-desc').value.trim(),emoji:selectedEmoji,color:selectedColor,mode:selectedMode,goal:selectedMode==='count'?goal:0,records:[],countRecords:{},createdAt:todayStr()};
+  try{await writeHabits(list=>{list.push(h);return {changed:true}});showToast('已添加：'+name+' 🎉');showHome()}catch{showToast('暂时无法保存，请稍后再试')}
+}
+async function deleteHabit(){
+  const id=currentHabitId,h=habits.find(x=>x.id===id);if(!h)return;
+  if(!confirm('确定要删除「'+h.name+'」吗？所有记录将清空。'))return;
+  try{
+    await writeHabits(list=>{const i=list.findIndex(x=>x.id===id);if(i<0)return {changed:false};list.splice(i,1);return {changed:true}});
+    showToast('已删除');showHome();
+  }catch{showToast('暂时无法保存，请稍后再试')}
+}
 function selectMode(m){selectedMode=m;document.getElementById('mode-single').classList.toggle('selected',m==='single');document.getElementById('mode-count').classList.toggle('selected',m==='count');document.getElementById('goal-group').classList.toggle('hidden',m!=='count')}
 function renderEmojiGrid(){document.getElementById('emoji-grid').innerHTML=EMOJIS.map(e=>`<button class="emoji-opt${e===selectedEmoji?' selected':''}" onclick="selectEmoji('${e}')">${e}</button>`).join('')}
 function renderColorGrid(){document.getElementById('color-grid').innerHTML=COLORS.map(c=>`<div class="color-opt${c===selectedColor?' selected':''}" style="background:${c}" onclick="selectColor('${c}')"></div>`).join('')}
 
-let backfillDates=[],backfillDay='',backfillDraft=new Map();
+let backfillDates=[],backfillDay='',backfillDraft=new Map(),backfillSaving=false;
 const backfillFields=document.getElementById('backfill-fields');
 const backfillError=document.getElementById('backfill-error');
 const backfillSave=document.getElementById('backfill-save');
@@ -236,7 +295,7 @@ function updateBackfillSummary(){
   for(const draft of backfillDraft.values())count+=draft.size;
   for(const button of backfillDateBar.children)button.dataset.draft=String(backfillDraft.has(button.dataset.day));
   backfillSummary.textContent=count?'待保存 '+count+' 项，涉及 '+backfillDraft.size+' 天':'未勾选或未加次数的项目不会改动';
-  backfillSave.disabled=count===0;
+  backfillSave.disabled=backfillSaving||count===0;
 }
 function hideBackfillError(){backfillError.hidden=true;backfillError.textContent=''}
 function showBackfillError(msg){backfillError.textContent=msg;backfillError.hidden=false}
@@ -255,34 +314,33 @@ function planBackfill(drafts,latest,allowed){
   }
   return {plan,skipped};
 }
-function saveBackfill(){
-  hideBackfillError();
+async function saveBackfill(){
+  if(backfillSaving||!backfillDraft.size)return;
+  backfillSaving=true;backfillSave.disabled=true;hideBackfillError();
   try{
-    // Re-read shared on-device state so another open tab's check-in is preserved.
-    const latest=JSON.parse(localStorage.getItem('habits')||'[]');
-    if(!Array.isArray(latest))throw Error('Invalid habits data');
-    const normalized=latest.map(normalizeHabit);
-    const {plan,skipped,error}=planBackfill(backfillDraft,normalized,new Set(getPastCheckinDays()));
+    const {plan,skipped,error}=await writeHabits(latest=>{
+      const result=planBackfill(backfillDraft,latest,new Set(getPastCheckinDays()));
+      if(result.error)return result;
+      for(const {h,day,n} of result.plan)setDayCount(h,day,n);
+      return {...result,changed:result.plan.length>0};
+    });
     if(error){
       const b=Array.from(backfillDateBar.children).find(btn=>btn.dataset.day===error.day);
       if(b)b.click();
       showBackfillError(dateLabel(error.day)+'的次数超出可记录范围。');return;
     }
-    if(plan.length){
-      for(const {h,day,n} of plan)setDayCount(h,day,n);
-      localStorage.setItem('habits',JSON.stringify(normalized));
-    }
-    habits=normalized;backfillDraft=new Map();
+    backfillDraft=new Map();
     backfillDates=getPastCheckinDays();
     if(!backfillDates.includes(backfillDay))backfillDay=backfillDates[0];
     renderBackfillDates();renderBackfillFields();
     showToast((plan.length?'已补记 '+plan.length+' 项':'没有新增记录')+(skipped?'；有变动或过期的项目未改':''));
-  }catch{showBackfillError('暂时无法保存，草稿还在。请稍后再试。')}
+  }catch{showBackfillError('暂时无法保存，草稿还在。请稍后再试。')}finally{backfillSaving=false;updateBackfillSummary()}
 }
 function exitBackfill(){showHome();document.getElementById('open-backfill').focus()}
 document.getElementById('open-backfill').addEventListener('click',showBackfill);
 document.getElementById('backfill-save').addEventListener('click',saveBackfill);
 document.getElementById('backfill-cancel').addEventListener('click',()=>{
+  if(backfillSaving)return;
   if(backfillDraft.size&&!confirm('放弃还没保存的补记？'))return;
   backfillDraft=new Map();exitBackfill();
 });
