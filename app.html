@@ -31,7 +31,12 @@
 .backfill-row label{display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere;font-size:15px;color:var(--ink)}
 .backfill-controls{min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;gap:4px;flex:none}
 .backfill-controls input[type="checkbox"]{width:22px;height:22px;accent-color:var(--green);cursor:pointer}
-.backfill-controls input[type="number"]{width:68px;padding:6px 8px;border:1px solid var(--rule);border-radius:8px;font:inherit;font-size:16px;color:var(--ink);background:rgba(255,255,255,.65)}
+.backfill-step{width:44px;height:44px;border:1px solid var(--rule);border-radius:11px;background:rgba(255,255,255,.48);font:inherit;font-size:22px;line-height:1;color:var(--ink);cursor:pointer}
+.backfill-step:disabled{opacity:.4;cursor:default}
+.backfill-count-text{min-width:43px;max-width:56px;display:flex;flex-direction:column;align-items:center;line-height:1.23;color:var(--ink);font-size:14px;white-space:nowrap}
+.backfill-count-saved{font-size:10px;color:var(--ink-light)}
+.backfill-count-saved:empty{display:none}
+.backfill-step:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 .backfill-existing{font-size:12px;color:var(--ink-light);text-align:right}
 .backfill-actions{margin-top:14px}
 .backfill-actions .save-btn{width:100%;margin-top:7px;min-height:44px}
@@ -50,7 +55,7 @@
     <button type="button" class="back-btn" id="backfill-cancel">← 返回</button>
     <div class="backfill-wrap">
       <h2 class="form-title" id="backfill-title" tabindex="-1">补记最近 7 天</h2>
-      <p class="backfill-help">只补过去 7 天，不含今天。记得哪天就补哪天，已有记录不会改。</p>
+      <p class="backfill-help">只补过去 7 天，不含今天。次数型点 ＋ 补一次，点 − 撤回未保存的次数。</p>
       <div class="backfill-dates" id="backfill-dates" role="group" aria-label="选择补记日期"></div>
       <div id="backfill-fields" class="backfill-fields"></div>
       <p class="backfill-error" id="backfill-error" role="alert" hidden></p>
@@ -185,30 +190,44 @@ function renderBackfillFields(){
     row.className='backfill-row';controls.className='backfill-controls';
     const emoji=document.createElement('span');emoji.textContent=h.emoji||'✓';emoji.setAttribute('aria-hidden','true');
     label.append(emoji,document.createTextNode(h.name));row.append(label,controls);
-    if(value>0){
+    if(h.mode==='count'){
+      const dec=document.createElement('button'),inc=document.createElement('button');
+      const count=document.createElement('output'),num=document.createElement('span'),saved=document.createElement('span');
+      dec.type=inc.type='button';dec.className=inc.className='backfill-step';dec.textContent='−';inc.textContent='+';
+      dec.setAttribute('aria-label',h.name+'，撤回一次未保存的补记');
+      inc.setAttribute('aria-label',h.name+'，补记一次');
+      count.className='backfill-count-text';count.setAttribute('aria-label',h.name+'总次数');
+      saved.className='backfill-count-saved';count.append(num,saved);
+      const day=backfillDay;
+      let extra=Number(dayDraft?.get(id)?.value??0);
+      const repaint=()=>{
+        num.textContent=(value+extra)+' 次';
+        saved.textContent=value>0?'已记 '+value:'';
+        dec.disabled=extra<=0;inc.disabled=value+extra>=9999;
+      };
+      const step=delta=>{
+        const next=Math.max(0,Math.min(Math.max(0,9999-value),extra+delta));
+        if(next===extra)return;
+        extra=next;setBackfillDraft(day,id,extra?String(extra):'',value);repaint();
+      };
+      dec.addEventListener('click',()=>step(-1));inc.addEventListener('click',()=>step(1));repaint();
+      controls.append(dec,count,inc);
+    }else if(value>0){
       const existing=document.createElement('span');existing.className='backfill-existing';
       existing.textContent=h.mode==='count'?'已记 '+value+' 次':'已打卡 ✓';controls.append(existing);
     }else{
-      const input=document.createElement('input');input.id='backfill-field-'+i;label.htmlFor=input.id;input.dataset.habit=id;
-      if(h.mode==='count'){
-        input.type='number';input.min='1';input.max='9999';input.step='1';input.inputMode='numeric';
-        input.placeholder='—';input.value=dayDraft?.get(id)?.value??'';
-        const unit=document.createElement('span');unit.textContent='次';unit.setAttribute('aria-hidden','true');
-        const refresh=()=>setBackfillDraft(backfillDay,id,input.value,input.validity.badInput||(!input.validity.valid&&input.value!==''));
-        input.addEventListener('input',refresh);input.addEventListener('change',refresh);controls.append(input,unit);
-      }else{
-        input.type='checkbox';input.checked=dayDraft?.has(id)||false;
-        input.addEventListener('change',()=>setBackfillDraft(backfillDay,id,input.checked?'1':'',false));
-        controls.append(input);
-      }
+      const input=document.createElement('input');input.id='backfill-field-'+i;label.htmlFor=input.id;
+      input.type='checkbox';input.checked=dayDraft?.has(id)||false;
+      input.addEventListener('change',()=>setBackfillDraft(backfillDay,id,input.checked?'1':'',0));
+      controls.append(input);
     }
     backfillFields.append(row);
   });
   updateBackfillSummary();
 }
-function setBackfillDraft(day,id,value,invalid){
+function setBackfillDraft(day,id,value,base){
   const draft=backfillDraft.get(day)||new Map();
-  if(value!==''||invalid)draft.set(id,{value,invalid});else draft.delete(id);
+  if(value!=='')draft.set(id,{value,base});else draft.delete(id);
   if(draft.size)backfillDraft.set(day,draft);else backfillDraft.delete(day);
   hideBackfillError();updateBackfillSummary();
 }
@@ -216,7 +235,7 @@ function updateBackfillSummary(){
   let count=0;
   for(const draft of backfillDraft.values())count+=draft.size;
   for(const button of backfillDateBar.children)button.dataset.draft=String(backfillDraft.has(button.dataset.day));
-  backfillSummary.textContent=count?'待保存 '+count+' 项，涉及 '+backfillDraft.size+' 天':'未勾选或未填写的项目不会改动';
+  backfillSummary.textContent=count?'待保存 '+count+' 项，涉及 '+backfillDraft.size+' 天':'未勾选或未加次数的项目不会改动';
   backfillSave.disabled=count===0;
 }
 function hideBackfillError(){backfillError.hidden=true;backfillError.textContent=''}
@@ -226,9 +245,11 @@ function planBackfill(drafts,latest,allowed){
   for(const [day,draft] of drafts){
     for(const [id,entry] of draft){
       const h=latest.find(item=>String(item.id)===id);
-      if(!h||!allowed.has(day)||getDayCount(h,day)>0){skipped++;continue}
-      const n=h.mode==='count'?Number(entry.value):1;
-      if(entry.invalid||!Number.isInteger(n)||n<1||n>9999)return {error:{day,id}};
+      if(!h||!allowed.has(day)){skipped++;continue}
+      const base=getDayCount(h,day);
+      if(base!==entry.base){skipped++;continue}
+      const n=h.mode==='count'?base+Number(entry.value):1;
+      if(!Number.isInteger(n)||n<1||n>9999)return {error:{day}};
       plan.push({h,day,n});
     }
   }
@@ -245,16 +266,17 @@ function saveBackfill(){
     if(error){
       const b=Array.from(backfillDateBar.children).find(btn=>btn.dataset.day===error.day);
       if(b)b.click();
-      const input=Array.from(backfillFields.querySelectorAll('input')).find(el=>el.dataset.habit===error.id);
-      if(input)input.focus();
-      showBackfillError(dateLabel(error.day)+'的次数请输入 1–9999 的整数。');return;
+      showBackfillError(dateLabel(error.day)+'的次数超出可记录范围。');return;
     }
     if(plan.length){
       for(const {h,day,n} of plan)setDayCount(h,day,n);
       localStorage.setItem('habits',JSON.stringify(normalized));
     }
-    habits=normalized;backfillDraft=new Map();exitBackfill();
-    showToast((plan.length?'已补记 '+plan.length+' 项':'没有新增记录')+(skipped?'；已记录或不可补记的项目已保留':''));
+    habits=normalized;backfillDraft=new Map();
+    backfillDates=getPastCheckinDays();
+    if(!backfillDates.includes(backfillDay))backfillDay=backfillDates[0];
+    renderBackfillDates();renderBackfillFields();
+    showToast((plan.length?'已补记 '+plan.length+' 项':'没有新增记录')+(skipped?'；有变动或过期的项目未改':''));
   }catch{showBackfillError('暂时无法保存，草稿还在。请稍后再试。')}
 }
 function exitBackfill(){showHome();document.getElementById('open-backfill').focus()}
